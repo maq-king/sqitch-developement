@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sqitch + Docker Deployment – End-to-End Guide</title>
+  <style>
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: 'Segoe UI', Arial, sans-serif;
+      line-height: 1.65;
+      margin: 0;
+      padding: 24px 24px 80px 24px;
+      min-height: 100vh;
+      color: #1a1a1a;
+      box-sizing: border-box;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; }
+    h1 { color: #0b3d91; border-bottom: 2px solid #0b3d91; padding-bottom: 8px; }
+    h2 { color: #0b3d91; margin-top: 36px; scroll-margin-top: 16px; }
+    h3 { color: #1a5276; margin-top: 22px; }
+    pre { background: #f4f7fb; border: 1px solid #d0d9e8; border-radius: 6px; padding: 14px; overflow-x: auto; font-size: 14px; margin: 12px 0; }
+    code { background: #e8eef5; padding: 2px 6px; border-radius: 4px; }
+    .custom { background: #fff9c4; padding: 2px 6px; border-radius: 3px; font-weight: 600; }
+    .note { background: #e3f2fd; border-left: 4px solid #2196f3; padding: 12px; margin: 14px 0; }
+    .warn { background: #fff3e0; border-left: 4px solid #ff9800; padding: 12px; margin: 14px 0; }
+    .diagram { background: #fafbfc; border: 1px solid #d0d9e8; border-radius: 8px; padding: 16px; margin: 16px 0; font-family: Consolas, monospace; font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
+    .section { margin-top: 40px; padding-top: 24px; border-top: 2px solid #d0d9e8; }
+    .step-num { color: #0b3d91; font-weight: bold; }
+    ul { margin: 8px 0; }
+    .toc {
+      background: #f0f4fa;
+      border: 1px solid #d0d9e8;
+      border-radius: 8px;
+      padding: 16px 20px;
+      margin: 20px 0 28px 0;
+    }
+    .toc h2 { margin-top: 0; font-size: 1.15rem; color: #0b3d91; border: none; }
+    .toc ol { margin: 10px 0 0 0; padding-left: 1.25rem; }
+    .toc a { color: #0d47a1; text-decoration: none; }
+    .toc a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1 id="top">Sqitch + Docker – Deployment from start to end</h1>
+
+  <div class="toc">
+    <h2>Steps index (click to jump)</h2>
+    <ol>
+      <li><a href="#sec-flow">End-to-end flow (how someone works and deploys)</a></li>
+      <li><a href="#sec-folders">Git repository folder structure</a></li>
+      <li><a href="#sec-prereq">Prerequisites – software installation</a></li>
+      <li><a href="#sec-config">Configuration – Git and Sqitch</a></li>
+      <li><a href="#sec-function">New function – create and deploy (Docker)</a></li>
+      <li><a href="#sec-table">New table – create and deploy (Docker)</a></li>
+      <li><a href="#sec-alter">Modifying an existing function (Docker)</a></li>
+      <li><a href="#sec-revert">Revert last deploy (note)</a></li>
+    </ol>
+    <p><a href="#top">↑ Back to title</a></p>
+  </div>
+
+  <div class="note">
+    <strong>Sqitch change name:</strong> Include <strong>current date and time</strong> when you run <code>sqitch add</code>. Example: <code>create_fn_example_<span class="custom">20260320143000</span></code>. Yellow = customizable: <span class="custom">like this</span>.
+  </div>
+
+  <!-- ========== 1. Full flow ========== -->
+  <div class="section" id="sec-flow">
+    <h2>1. End-to-end flow (how someone opens tools and deploys)</h2>
+    <p>This diagram shows <strong>what the person does</strong> and <strong>in what order</strong>, from opening the PC to pushing to Git. It is not a list of install commands.</p>
+    <div class="diagram">WINDOWS
+ │
+ └── Open CMD (Command Prompt)
+      │
+      └── Type: wsl   →  opens Ubuntu (WSL) terminal
+           │
+           └── cd to project root folder
+                Example: /mnt/d/change_management/db_cricket/schema_cricket
+           │
+           └── Commands to initialize Sqitch project (first time only):
+                sqitch init …  →  creates sqitch.conf + sqitch.plan + empty deploy/ revert/ verify/
+           │
+           └── Commands to add a new change:
+                sqitch add name_YYYYMMDD_HHMMSS -n "note"
+                →  sqitch.plan gets one new line
+                →  deploy/<name>.sql  revert/<name>.sql  verify/<name>.sql  are created
+           │
+           └── Open second terminal →  SSH tunnel  →  reachable database (e.g. RDS sportsdb)
+           │
+           └── Edit the three .sql files (deploy = apply, revert = undo, verify = check)
+           │
+           └── Set DB password in shell (read + export PGPASSWORD)
+           │
+           └── Deploy using Docker:
+                sudo PGPASSWORD=… docker run … schema_cricket_sqitch deploy … --verify
+                →  runs deploy script, then verify script, records change in DB
+           │
+           └── Optional check:
+                docker run … sqitch status …   (see what is deployed)
+           │
+           └── Git: add → commit → push  →  team gets same scripts from GitHub
+
+FLOW:  CMD → WSL → project folder → init / add → plan + 3 folders (deploy, revert, verify)
+       → tunnel + DB  →  write SQL in .sql files  →  Docker deploy + verify  →  Git push</div>
+  </div>
+
+  <!-- ========== 2. Git folder structure ========== -->
+  <div class="section" id="sec-folders">
+    <h2>2. Git repository folder structure (diagram)</h2>
+    <div class="diagram">D:\
+└── change_management/                    ← Git repo root (.git here)
+    ├── .git/
+    └── db_cricket/                      ← folder per database (example)
+        └── schema_cricket/              ← ONE Sqitch project (this guide uses this path)
+            ├── Dockerfile               ← builds image: schema_cricket_sqitch
+            ├── sqitch.conf
+            ├── sqitch.plan              ← list of changes (_YYYYMMDD_HHMMSS in each name)
+            ├── deploy/                 ← CREATE / ALTER scripts (.sql)
+            ├── revert/                 ← DROP / undo scripts (.sql)
+            └── verify/                 ← checks after deploy (.sql)
+
+WSL same folders:
+    /mnt/d/change_management/db_cricket/schema_cricket/</div>
+    <p><a href="#top">↑ Back to index</a></p>
+  </div>
+
+  <!-- ========== 3. Prerequisites ========== -->
+  <div class="section" id="sec-prereq">
+    <h2>3. Prerequisites – install software (one command per step)</h2>
+    <p>Run on Windows first, then inside WSL. Do steps in order.</p>
+
+    <p><span class="step-num">Step 3.1</span> Open CMD as Administrator (right-click Command Prompt → Run as administrator).</p>
+    <p><span class="step-num">Step 3.2</span> Install WSL (only once):</p>
+    <pre>wsl --install</pre>
+    <p><strong>What:</strong> Installs WSL + Ubuntu. Restart if Windows asks.</p>
+
+    <p><span class="step-num">Step 3.3</span> Open WSL (after restart if needed):</p>
+    <pre>wsl</pre>
+    <p><strong>What:</strong> Opens Linux shell.</p>
+
+    <p><span class="step-num">Step 3.4</span> Update package list:</p>
+    <pre>sudo apt update</pre>
+    <p><strong>What:</strong> Refreshes software list for install.</p>
+
+    <p><span class="step-num">Step 3.5</span> Install Git, Sqitch, PostgreSQL client, SSH, Sqitch Postgres driver:</p>
+    <pre>sudo apt install -y git sqitch postgresql-client openssh-client libdbd-pg-perl</pre>
+    <p><strong>What:</strong> Tools for Git, local Sqitch (for <code>sqitch add</code> only), <code>psql</code>, tunnel, Perl DB driver.</p>
+
+    <p><span class="step-num">Step 3.6</span> Check Git:</p>
+    <pre>git --version</pre>
+
+    <p><span class="step-num">Step 3.7</span> Check Sqitch:</p>
+    <pre>sqitch --version</pre>
+
+    <p><span class="step-num">Step 3.8</span> Check PostgreSQL client:</p>
+    <pre>psql --version</pre>
+
+    <p><span class="step-num">Step 3.9</span> Install packages for Docker repo:</p>
+    <pre>sudo apt install -y ca-certificates curl gnupg</pre>
+
+    <p><span class="step-num">Step 3.10</span> Create keyring directory:</p>
+    <pre>sudo install -m 0755 -d /etc/apt/keyrings</pre>
+
+    <p><span class="step-num">Step 3.11</span> Add Docker GPG key:</p>
+    <pre>curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg</pre>
+
+    <p><span class="step-num">Step 3.12</span> Set keyring readable:</p>
+    <pre>sudo chmod a+r /etc/apt/keyrings/docker.gpg</pre>
+
+    <p><span class="step-num">Step 3.13</span> Add Docker apt source (one line):</p>
+    <pre>echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null</pre>
+
+    <p><span class="step-num">Step 3.14</span> Update apt again:</p>
+    <pre>sudo apt update</pre>
+
+    <p><span class="step-num">Step 3.15</span> Install Docker Engine:</p>
+    <pre>sudo apt install -y docker-ce docker-ce-cli containerd.io</pre>
+
+    <p><span class="step-num">Step 3.16</span> Start Docker (try this first):</p>
+    <pre>sudo systemctl start docker</pre>
+    <p>If that fails on WSL, use this as a separate step:</p>
+    <pre>sudo service docker start</pre>
+
+    <p><span class="step-num">Step 3.17</span> Go to Sqitch project folder:</p>
+    <pre>cd /mnt/d/change_management/db_cricket/schema_cricket</pre>
+    <p><strong>Customizable:</strong> path if your database/schema folder names differ.</p>
+
+    <p><span class="step-num">Step 3.18</span> Build Sqitch Docker image (one command):</p>
+    <pre>sudo docker build -t schema_cricket_sqitch .</pre>
+    <p><strong>Customizable:</strong> <span class="custom">schema_cricket_sqitch</span> = image name. Requires <code>Dockerfile</code> in this folder.</p>
+    <p><a href="#top">↑ Back to index</a></p>
+  </div>
+
+  <!-- ========== 4. Git + Sqitch config ========== -->
+  <div class="section" id="sec-config">
+    <h2>4. Configuration – Git and Sqitch (one command per step)</h2>
+
+    <h3>4.1 Git (repo root)</h3>
+    <p><span class="step-num">Step 4.1</span></p>
+    <pre>cd /mnt/d/change_management</pre>
+
+    <p><span class="step-num">Step 4.2</span></p>
+    <pre>git config user.name "<span class="custom">Your Full Name</span>"</pre>
+
+    <p><span class="step-num">Step 4.3</span></p>
+    <pre>git config user.email "<span class="custom">your.email@company.com</span>"</pre>
+
+    <h3>4.2 Sqitch (project folder)</h3>
+    <p><span class="step-num">Step 4.4</span></p>
+    <pre>cd /mnt/d/change_management/db_cricket/schema_cricket</pre>
+
+    <p><span class="step-num">Step 4.5</span> Only if project not inited yet (skip if <code>sqitch.plan</code> already exists):</p>
+    <pre>sqitch init <span class="custom">schema_cricket_sqitch</span> --engine pg</pre>
+
+    <p><span class="step-num">Step 4.6</span></p>
+    <pre>sqitch config --local core.engine pg</pre>
+
+    <p><span class="step-num">Step 4.7</span></p>
+    <pre>sqitch config --local user.name "<span class="custom">Your Full Name</span>"</pre>
+
+    <p><span class="step-num">Step 4.8</span></p>
+    <pre>sqitch config --local user.email "<span class="custom">your.email@company.com</span>"</pre>
+    <p><a href="#top">↑ Back to index</a></p>
+  </div>
+
+  <!-- ========== 5. New function ========== -->
+  <div class="section" id="sec-function">
+    <h2>5. New function – create and deploy (Docker)</h2>
+    <p>Replace <span class="custom">YYYYMMDD_HHMMSS</span> with real date-time (example: 20260320143000).</p>
+
+    <p><span class="step-num">Step 5.1</span></p>
+    <pre>cd /mnt/d/change_management/db_cricket/schema_cricket</pre>
+
+    <p><span class="step-num">Step 5.2</span> Add change (one line – replace name and note):</p>
+    <pre>sqitch add create_fn_<span class="custom">my_function</span>_<span class="custom">YYYYMMDD_HHMMSS</span> -n "Create cricket.<span class="custom">my_function</span>"</pre>
+
+    <p><span class="step-num">Step 5.3</span> Edit file: <code>deploy/create_fn_<span class="custom">my_function</span>_<span class="custom">YYYYMMDD_HHMMSS</span>.sql</code><br />
+    Put: <code>BEGIN;</code> then full <code>CREATE OR REPLACE FUNCTION cricket.my_function(...) ... $$;</code> then <code>COMMIT;</code> (this step is edit in editor, not a terminal command).</p>
+
+    <p><span class="step-num">Step 5.4</span> Edit file: <code>revert/create_fn_<span class="custom">my_function</span>_<span class="custom">YYYYMMDD_HHMMSS</span>.sql</code><br />
+    Put: <code>BEGIN;</code> then <code>DROP FUNCTION IF EXISTS cricket.my_function(<span class="custom">argument_types</span>);</code> then <code>COMMIT;</code></p>
+
+    <p><span class="step-num">Step 5.5</span> Edit file: <code>verify/create_fn_<span class="custom">my_function</span>_<span class="custom">YYYYMMDD_HHMMSS</span>.sql</code><br />
+    Put a <code>SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'cricket' AND p.proname = '<span class="custom">my_function</span>';</code></p>
+
+    <p><span class="step-num">Step 5.6</span> Start SSH tunnel in a <strong>second</strong> terminal (keep open). One command:</p>
+    <pre>ssh -i <span class="custom">/mnt/d/path/to/key.pem</span> -N -L <span class="custom">15432</span>:<span class="custom">your-rds-endpoint</span>:5432 <span class="custom">ubuntu</span>@<span class="custom">bastion-ip</span></pre>
+
+    <p><span class="step-num">Step 5.7</span> In first terminal, set DB password (one command only):</p>
+    <pre>read -s -p "DB Password: " PGPASSWORD; echo</pre>
+
+    <p><span class="step-num">Step 5.8</span></p>
+    <pre>export PGPASSWORD</pre>
+
+    <p><span class="step-num">Step 5.9</span> Deploy with Docker (one command):</p>
+    <pre>sudo PGPASSWORD="$PGPASSWORD" docker run --rm --network host -v /mnt/d/change_management/db_cricket/schema_cricket:/sqitch -w /sqitch -e PGPASSWORD schema_cricket_sqitch deploy db:pg://<span class="custom">db_dev</span>@127.0.0.1:<span class="custom">15432</span>/<span class="custom">sportsdb</span> --verify</pre>
+
+    <p><span class="step-num">Step 5.10</span> Git: go to repo root:</p>
+    <pre>cd /mnt/d/change_management</pre>
+
+    <p><span class="step-num">Step 5.11</span></p>
+    <pre>git add db_cricket/schema_cricket/</pre>
+
+    <p><span class="step-num">Step 5.12</span></p>
+    <pre>git commit -m "Add function <span class="custom">my_function</span> Sqitch change"</pre>
+
+    <p><span class="step-num">Step 5.13</span></p>
+    <pre>git push origin main</pre>
+    <p><strong>Customizable:</strong> branch name <code>main</code>.</p>
+    <p><a href="#top">↑ Back to index</a></p>
+  </div>
+
+  <!-- ========== 6. Table ========== -->
+  <div class="section" id="sec-table">
+    <h2>6. New table – create and deploy (Docker)</h2>
+
+    <p><span class="step-num">Step 6.1</span></p>
+    <pre>cd /mnt/d/change_management/db_cricket/schema_cricket</pre>
+
+    <p><span class="step-num">Step 6.2</span></p>
+    <pre>sqitch add create_tbl_<span class="custom">my_table</span>_<span class="custom">YYYYMMDD_HHMMSS</span> -n "Create cricket.<span class="custom">my_table</span>"</pre>
+
+    <p><span class="step-num">Step 6.3</span> Edit <code>deploy/...</code>: <code>BEGIN;</code> + <code>CREATE TABLE IF NOT EXISTS cricket.my_table (...);</code> + <code>COMMIT;</code></p>
+
+    <p><span class="step-num">Step 6.4</span> Edit <code>revert/...</code>: <code>BEGIN;</code> + <code>DROP TABLE IF EXISTS cricket.my_table;</code> + <code>COMMIT;</code></p>
+
+    <p><span class="step-num">Step 6.5</span> Edit <code>verify/...</code>: <code>SELECT 1 FROM information_schema.tables WHERE table_schema = 'cricket' AND table_name = '<span class="custom">my_table</span>';</code></p>
+
+    <p><span class="step-num">Step 6.6</span></p>
+    <pre>read -s -p "DB Password: " PGPASSWORD; echo</pre>
+
+    <p><span class="step-num">Step 6.7</span></p>
+    <pre>export PGPASSWORD</pre>
+
+    <p><span class="step-num">Step 6.8</span></p>
+    <pre>sudo PGPASSWORD="$PGPASSWORD" docker run --rm --network host -v /mnt/d/change_management/db_cricket/schema_cricket:/sqitch -w /sqitch -e PGPASSWORD schema_cricket_sqitch deploy db:pg://db_dev@127.0.0.1:15432/sportsdb --verify</pre>
+
+    <p><span class="step-num">Step 6.9</span></p>
+    <pre>cd /mnt/d/change_management</pre>
+
+    <p><span class="step-num">Step 6.10</span></p>
+    <pre>git add db_cricket/schema_cricket/</pre>
+
+    <p><span class="step-num">Step 6.11</span></p>
+    <pre>git commit -m "Add table <span class="custom">my_table</span> Sqitch change"</pre>
+
+    <p><span class="step-num">Step 6.12</span></p>
+    <pre>git push origin main</pre>
+    <p><a href="#top">↑ Back to index</a></p>
+  </div>
+
+  <!-- ========== 7. Alter function ========== -->
+  <div class="section" id="sec-alter">
+    <h2>7. Modifying an existing function (Docker)</h2>
+
+    <p><span class="step-num">Step 7.1</span></p>
+    <pre>cd /mnt/d/change_management/db_cricket/schema_cricket</pre>
+
+    <p><span class="step-num">Step 7.2</span></p>
+    <pre>read -s -p "DB Password: " PGPASSWORD; echo</pre>
+
+    <p><span class="step-num">Step 7.3</span></p>
+    <pre>export PGPASSWORD</pre>
+
+    <p><span class="step-num">Step 7.4</span> Save current function definition with psql (one command; replace <span class="custom">my_function</span> and types if needed):</p>
+    <pre>psql "host=127.0.0.1 port=15432 dbname=sportsdb user=db_dev sslmode=require" -t -A -c "SELECT pg_get_functiondef('cricket.<span class="custom">my_function</span>(jsonb)'::regprocedure);" &gt; <span class="custom">my_function_previous.sql</span></pre>
+
+    <p><span class="step-num">Step 7.5</span></p>
+    <pre>sqitch add alter_fn_<span class="custom">my_function</span>_<span class="custom">YYYYMMDD_HHMMSS</span> -n "Alter cricket.<span class="custom">my_function</span>"</pre>
+
+    <p><span class="step-num">Step 7.6</span> Edit <code>deploy/alter_fn_...</code>: <code>BEGIN;</code> + new <code>CREATE OR REPLACE FUNCTION ... $$;</code> + <code>COMMIT;</code></p>
+
+    <p><span class="step-num">Step 7.7</span> Edit <code>revert/alter_fn_...</code>: <code>BEGIN;</code> + paste <strong>old</strong> full <code>CREATE OR REPLACE FUNCTION</code> from <span class="custom">my_function_previous.sql</span> + <code>COMMIT;</code></p>
+
+    <p><span class="step-num">Step 7.8</span> Edit <code>verify/alter_fn_...</code>: same style as create function (check <code>pg_proc</code> for function name).</p>
+
+    <p><span class="step-num">Step 7.9</span></p>
+    <pre>read -s -p "DB Password: " PGPASSWORD; echo</pre>
+
+    <p><span class="step-num">Step 7.10</span></p>
+    <pre>export PGPASSWORD</pre>
+
+    <p><span class="step-num">Step 7.11</span></p>
+    <pre>sudo PGPASSWORD="$PGPASSWORD" docker run --rm --network host -v /mnt/d/change_management/db_cricket/schema_cricket:/sqitch -w /sqitch -e PGPASSWORD schema_cricket_sqitch deploy db:pg://db_dev@127.0.0.1:15432/sportsdb --verify</pre>
+
+    <p><span class="step-num">Step 7.12</span></p>
+    <pre>cd /mnt/d/change_management</pre>
+
+    <p><span class="step-num">Step 7.13</span></p>
+    <pre>git add db_cricket/schema_cricket/</pre>
+
+    <p><span class="step-num">Step 7.14</span></p>
+    <pre>git commit -m "Alter function <span class="custom">my_function</span> Sqitch change"</pre>
+
+    <p><span class="step-num">Step 7.15</span></p>
+    <pre>git push origin main</pre>
+    <p><a href="#top">↑ Back to index</a></p>
+  </div>
+
+  <div class="note" id="sec-revert">
+    <strong>Revert last deploy (Docker):</strong> Set <code>PGPASSWORD</code> first (steps 5.7 and 5.8). Then run this as <strong>one</strong> command:
+    <pre>sudo PGPASSWORD="$PGPASSWORD" docker run --rm --network host -v /mnt/d/change_management/db_cricket/schema_cricket:/sqitch -w /sqitch -e PGPASSWORD schema_cricket_sqitch revert db:pg://db_dev@127.0.0.1:15432/sportsdb -y</pre>
+    <p><a href="#top">↑ Back to index</a></p>
+  </div>
+
+</div>
+</body>
+</html>
